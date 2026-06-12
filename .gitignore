@@ -1,0 +1,41 @@
+# Binaries (Binaries for programs and plugins)
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with 'go test -c'
+*.test
+
+# Output of the go coverage tool, built with 'go test -c -covermode=count'
+*.coverprofile
+
+# Output of the go fuzz test tool
+fuzztest
+
+# Workspace file (introduced in Go 1.18)
+go.work
+
+# IDE / Editor configurations
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS Generated Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Vendor directories (often excluded, though some teams commit them)
+# vendor/
+
+# Local configuration files
+*.env
+.env.local
+secret.yaml
