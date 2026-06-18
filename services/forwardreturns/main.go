@@ -42,7 +42,7 @@ func main() {
 func backfill(ctx context.Context, db_ *sqlx.DB) {
 	log.Println("starting forward returns backfill...")
 
-	// load all pairs that have ever had a regime event
+	// load pairs from episodes table — not raw correlations
 	type pair struct {
 		SymbolA    string `db:"symbol_a"`
 		SymbolB    string `db:"symbol_b"`
@@ -50,18 +50,18 @@ func backfill(ctx context.Context, db_ *sqlx.DB) {
 	}
 	var pairs []pair
 	err := db_.SelectContext(ctx, &pairs, `
-		SELECT DISTINCT a.symbol as symbol_a, b.symbol as symbol_b, c.window_days
-		FROM correlations c
-		JOIN assets a ON a.id = c.asset_a_id
-		JOIN assets b ON b.id = c.asset_b_id
-		WHERE ABS(c.zscore) > 2.0
+		SELECT DISTINCT a.symbol as symbol_a, b.symbol as symbol_b, ae.window_days
+		FROM anomaly_episodes ae
+		JOIN assets a ON a.id = ae.asset_a_id
+		JOIN assets b ON b.id = ae.asset_b_id
 		ORDER BY symbol_a, symbol_b, window_days
 	`)
-	if err != nil {
-		log.Fatalf("failed to load pairs: %v", err)
+	if err != nil || len(pairs) == 0 {
+		log.Println("no episodes found — run episodes service first")
+		return
 	}
 
-	log.Printf("computing forward returns for %d anomalous pairs...", len(pairs))
+	log.Printf("computing forward returns for %d pair-windows...", len(pairs))
 	for _, p := range pairs {
 		computeForPair(ctx, db_, p.SymbolA, p.SymbolB, p.WindowDays)
 	}
@@ -69,34 +69,32 @@ func backfill(ctx context.Context, db_ *sqlx.DB) {
 }
 
 func computeForPair(ctx context.Context, db_ *sqlx.DB, symbolA, symbolB string, windowDays int) {
-	type eventRow struct {
-		Time     time.Time `db:"time"`
-		AssetAID int       `db:"asset_a_id"`
-		AssetBID int       `db:"asset_b_id"`
-		ZScore   float64   `db:"zscore"`
+	// use episode start dates only — one signal per episode
+	type episodeRow struct {
+		EpisodeStart time.Time `db:"episode_start"`
+		AssetAID     int       `db:"asset_a_id"`
+		AssetBID     int       `db:"asset_b_id"`
 	}
-	var events []eventRow
-	err := db_.SelectContext(ctx, &events, `
-		SELECT c.time, c.asset_a_id, c.asset_b_id, c.zscore
-		FROM correlations c
-		JOIN assets a ON a.id = c.asset_a_id
-		JOIN assets b ON b.id = c.asset_b_id
+	var episodes []episodeRow
+	err := db_.SelectContext(ctx, &episodes, `
+		SELECT ae.episode_start, ae.asset_a_id, ae.asset_b_id
+		FROM anomaly_episodes ae
+		JOIN assets a ON a.id = ae.asset_a_id
+		JOIN assets b ON b.id = ae.asset_b_id
 		WHERE a.symbol = $1 AND b.symbol = $2
-		  AND c.window_days = $3
-		  AND ABS(c.zscore) > 2.0
-		ORDER BY c.time ASC
+		  AND ae.window_days = $3
+		ORDER BY ae.episode_start ASC
 	`, symbolA, symbolB, windowDays)
-	if err != nil || len(events) == 0 {
+	if err != nil || len(episodes) == 0 {
 		return
 	}
 
-	assetAID := events[0].AssetAID
-	assetBID := events[0].AssetBID
+	assetAID := episodes[0].AssetAID
+	assetBID := episodes[0].AssetBID
 
 	var allAssets []models.Asset
 	db_.SelectContext(ctx, &allAssets, `SELECT * FROM assets ORDER BY id`)
 
-	// load prices for every asset into a map: assetID → time → close
 	priceMap := map[int]map[time.Time]float64{}
 	for _, a := range allAssets {
 		var rows []struct {
@@ -104,8 +102,7 @@ func computeForPair(ctx context.Context, db_ *sqlx.DB, symbolA, symbolB string, 
 			Close float64   `db:"close"`
 		}
 		db_.SelectContext(ctx, &rows,
-			`SELECT time, close FROM prices WHERE asset_id = $1 ORDER BY time ASC`, a.ID,
-		)
+			`SELECT time, close FROM prices WHERE asset_id = $1 ORDER BY time ASC`, a.ID)
 		priceMap[a.ID] = map[time.Time]float64{}
 		for _, r := range rows {
 			priceMap[a.ID][r.Time.Truncate(24*time.Hour)] = r.Close
@@ -115,7 +112,6 @@ func computeForPair(ctx context.Context, db_ *sqlx.DB, symbolA, symbolB string, 
 	for _, triggeredID := range []int{assetAID, assetBID} {
 		prices := priceMap[triggeredID]
 
-		// collect sorted dates for this asset
 		var dates []time.Time
 		for d := range prices {
 			dates = append(dates, d)
@@ -130,8 +126,8 @@ func computeForPair(ctx context.Context, db_ *sqlx.DB, symbolA, symbolB string, 
 		for _, horizon := range horizons {
 			var fwdReturns []float64
 
-			for _, ev := range events {
-				evDate := ev.Time.Truncate(24 * time.Hour)
+			for _, ep := range episodes {
+				evDate := ep.EpisodeStart.Truncate(24 * time.Hour)
 				idx, ok := dateIdx[evDate]
 				if !ok {
 					continue
@@ -140,66 +136,51 @@ func computeForPair(ctx context.Context, db_ *sqlx.DB, symbolA, symbolB string, 
 				if futureIdx >= len(dates) {
 					continue
 				}
-
 				entryPrice := prices[evDate]
 				exitPrice := prices[dates[futureIdx]]
 				if entryPrice <= 0 {
 					continue
 				}
-
 				ret := math.Log(exitPrice / entryPrice)
 				fwdReturns = append(fwdReturns, ret)
 			}
 
-			if len(fwdReturns) < 3 {
+			if len(fwdReturns) < 2 {
 				continue
 			}
 
-			avg := mean(fwdReturns)
-			median := medianF(fwdReturns)
-			winRate := winRateF(fwdReturns)
-
 			fr := models.ForwardReturn{
-				Time:           time.Now().UTC().Truncate(24 * time.Hour),
-				AssetAID:       assetAID,
-				AssetBID:       assetBID,
-				WindowDays:     windowDays,
 				TriggeredAsset: triggeredID,
 				HorizonDays:    horizon,
-				AvgReturn:      avg,
-				MedianReturn:   median,
-				WinRate:        winRate,
+				WindowDays:     windowDays,
+				AvgReturn:      mean(fwdReturns),
+				MedianReturn:   medianF(fwdReturns),
+				WinRate:        winRateF(fwdReturns),
 				SampleCount:    len(fwdReturns),
 			}
 
 			db_.ExecContext(ctx, `
 				INSERT INTO forward_returns
-				(time, asset_a_id, asset_b_id, window_days, triggered_asset, horizon_days,
+				(triggered_asset, horizon_days, window_days,
 				 avg_return, median_return, win_rate, sample_count)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-				ON CONFLICT (time, asset_a_id, asset_b_id, window_days, triggered_asset, horizon_days)
-				DO UPDATE SET
-					avg_return    = EXCLUDED.avg_return,
-					median_return = EXCLUDED.median_return,
-					win_rate      = EXCLUDED.win_rate,
-					sample_count  = EXCLUDED.sample_count
-			`, fr.Time, fr.AssetAID, fr.AssetBID, fr.WindowDays,
-				fr.TriggeredAsset, fr.HorizonDays,
-				fr.AvgReturn, fr.MedianReturn, fr.WinRate, fr.SampleCount,
-			)
+				VALUES ($1,$2,$3,$4,$5,$6,$7)
+				ON CONFLICT (triggered_asset, horizon_days, window_days) DO UPDATE SET
+					avg_return    = (forward_returns.avg_return * forward_returns.sample_count
+					                 + EXCLUDED.avg_return * EXCLUDED.sample_count)
+					                / (forward_returns.sample_count + EXCLUDED.sample_count),
+					win_rate      = (forward_returns.win_rate * forward_returns.sample_count
+					                 + EXCLUDED.win_rate * EXCLUDED.sample_count)
+					                / (forward_returns.sample_count + EXCLUDED.sample_count),
+					sample_count  = forward_returns.sample_count + EXCLUDED.sample_count,
+					median_return = EXCLUDED.median_return
+			`, fr.TriggeredAsset, fr.HorizonDays, fr.WindowDays,
+				fr.AvgReturn, fr.MedianReturn, fr.WinRate, fr.SampleCount)
 		}
 	}
-	log.Printf("✓ forward returns computed for %s/%s %dd", symbolA, symbolB, windowDays)
-}
 
-func mean(s []float64) float64 {
-	var sum float64
-	for _, v := range s {
-		sum += v
-	}
-	return sum / float64(len(s))
+	log.Printf("✓ forward returns: %s/%s %dd (%d episodes)",
+		symbolA, symbolB, windowDays, len(episodes))
 }
-
 func medianF(s []float64) float64 {
 	c := make([]float64, len(s))
 	copy(c, s)
@@ -210,7 +191,13 @@ func medianF(s []float64) float64 {
 	}
 	return c[n/2]
 }
-
+func mean(s []float64) float64 {
+	var sum float64
+	for _, v := range s {
+		sum += v
+	}
+	return sum / float64(len(s))
+}
 func winRateF(s []float64) float64 {
 	var wins int
 	for _, v := range s {

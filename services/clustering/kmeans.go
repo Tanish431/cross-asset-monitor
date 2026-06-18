@@ -114,7 +114,6 @@ func labelCluster(centroid vector, pairKeys []string) (label, description string
 	}
 	avgAbs /= float64(len(centroid))
 
-	// count how many pairs are strongly positive vs negative
 	var strongPos, strongNeg int
 	for _, v := range centroid {
 		if v > 1.0 {
@@ -124,17 +123,30 @@ func labelCluster(centroid vector, pairKeys []string) (label, description string
 		}
 	}
 
+	// compute net direction for tiebreaking
+	var netSum float64
+	for _, v := range centroid {
+		netSum += v
+	}
+
 	switch {
-	case avgAbs < 0.5:
+	case avgAbs < 0.4:
 		return "Risk-On", "Correlations near historical norms. Low anomaly count. Typical trending market."
-	case avgAbs < 1.0 && strongPos > strongNeg:
+	case avgAbs < 0.7 && strongPos > strongNeg:
 		return "Mild Stress", "Several pairs above historical correlation. Moderate risk-off pressure."
-	case avgAbs < 1.0 && strongNeg > strongPos:
+	case avgAbs < 0.7 && strongNeg > strongPos:
 		return "Divergence", "Several pairs below historical correlation. Assets moving independently."
-	case avgAbs >= 1.0 && strongPos > strongNeg:
+	case avgAbs < 0.7:
+		if netSum > 0 {
+			return "Mild Stress", "Mixed signals with slight positive bias. Monitor closely."
+		}
+		return "Divergence", "Mixed signals with slight negative bias. Relationships fragmenting."
+	case avgAbs >= 0.7 && strongPos > strongNeg:
 		return "Risk-Off", "Many correlations unusually high. Flight-to-safety, assets moving together."
-	case avgAbs >= 1.0 && strongNeg > strongPos:
+	case avgAbs >= 0.7 && strongNeg > strongPos:
 		return "Regime Break", "Many correlations unusually low. Historical relationships breaking down."
+	case avgAbs >= 0.7 && netSum > 0:
+		return "Systemic Stress", "High average anomaly with positive Z-score bias. Crisis-like correlation structure."
 	default:
 		return "Transition", "Mixed signals. Market in transition between regimes."
 	}

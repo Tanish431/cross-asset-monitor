@@ -37,12 +37,24 @@ leadlag:
 clustering:
 	go run services/clustering/*.go
 
+factorexposure:
+	go run services/factorexposure/*.go
+
+changepoint:
+	go run services/changepoint/*.go
+
+episodes:
+	go run services/episodes/main.go
+
+pca:
+	go run services/pca/*.go
+
 gateway:
 	go run services/gateway/*.go
 
 frontend:
 	cd ../cam-frontend && npm run dev
-	
+
 
 # build all Go binaries into bin/
 build:
@@ -70,14 +82,18 @@ dev-backend:
 	tmux send-keys -t cam:momentum "sleep 6 && make momentum" Enter
 	tmux new-window -t cam -n riskpremia
 	tmux send-keys -t cam:riskpremia "sleep 6 && make riskpremia" Enter
-	tmux new-window -t cam -n alerts
-	tmux send-keys -t cam:alerts "sleep 6 && make alerts" Enter
 	tmux new-window -t cam -n forwardreturns
-	tmux send-keys -t cam:alerts "sleep 6 && make forwardreturns" Enter
+	tmux send-keys -t cam:forwardreturns "sleep 6 && make forwardreturns" Enter
 	tmux new-window -t cam -n leadlag
 	tmux send-keys -t cam:leadlag "sleep 6 && make leadlag" Enter
 	tmux new-window -t cam -n clustering
 	tmux send-keys -t cam:clustering "sleep 6 && make clustering" Enter
+	tmux new-window -t cam -n factorexposure
+	tmux send-keys -t cam:factorexposure "sleep 6 && make factorexposure" Enter
+	tmux new-window -t cam -n changepoint
+	tmux send-keys -t cam:changepoint "sleep 6 && make changepoint" Enter
+	tmux new-window -t cam -n episodes
+	tmux send-keys -t cam:episodes "sleep 6 && make episodes" Enter
 	tmux new-window -t cam -n ingestion
 	tmux send-keys -t cam:ingestion "sleep 10 && make ingestion" Enter
 	tmux attach -t cam
@@ -98,14 +114,20 @@ dev:
 	tmux send-keys -t cam:momentum "sleep 6 && make momentum" Enter
 	tmux new-window -t cam -n riskpremia
 	tmux send-keys -t cam:riskpremia "sleep 6 && make riskpremia" Enter
-	tmux new-window -t cam -n alerts
-	tmux send-keys -t cam:alerts "sleep 6 && make alerts" Enter
 	tmux new-window -t cam -n forwardreturns
-	tmux send-keys -t cam:alerts "sleep 6 && make forwardreturns" Enter
+	tmux send-keys -t cam:forwardreturns "sleep 6 && make forwardreturns" Enter
 	tmux new-window -t cam -n leadlag
 	tmux send-keys -t cam:leadlag "sleep 6 && make leadlag" Enter
 	tmux new-window -t cam -n clustering
 	tmux send-keys -t cam:clustering "sleep 6 && make clustering" Enter
+	tmux new-window -t cam -n factorexposure
+	tmux send-keys -t cam:factorexposure "sleep 6 && make factorexposure" Enter
+	tmux new-window -t cam -n changepoint
+	tmux send-keys -t cam:changepoint "sleep 6 && make changepoint" Enter
+	tmux new-window -t cam -n episodes
+	tmux send-keys -t cam:episodes "sleep 6 && make episodes" Enter
+	tmux new-window -t cam -n pca
+	tmux send-keys -t cam:pca "sleep 6 && make pca" Enter
 	tmux new-window -t cam -n ingestion
 	tmux send-keys -t cam:ingestion "sleep 10 && make ingestion" Enter
 	tmux new-window -t cam -n frontend
